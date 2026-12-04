@@ -220,7 +220,7 @@ Both scripts accept `--help`; `--bic-sweep` additionally reports BIC over a rang
 
 ## Benchmark results
 
-Results depend on the data downloaded at run time (Yahoo Finance revises adjusted prices; the finance window ends at today's date), so the numbers are produced by the scripts rather than hard-coded. Each script prints a Markdown table and writes a JSON file in `artifacts/`; paste your run here.
+Results depend on the data downloaded at run time (Yahoo Finance revises adjusted prices; the finance window ends at today's date), so the numbers are produced by the scripts rather than hard-coded. Each script prints a Markdown table and writes a JSON file in `artifacts/`.
 
 **Sleep-EDF, subject 0, night 1 (unsupervised, $K=5$, Viterbi + Hungarian alignment)**
 
