@@ -4,7 +4,7 @@ A multivariate **Gaussian Hidden Markov Model** written from scratch in **pure P
 
 | Domain | Data | Question | Inference mode |
 |---|---|---|---|
-| Finance | S&P 500 ETF (`SPY`), daily, 2005-2026 | Is the market in a calm, transitional or crash regime? | **Causal** forward filtering, $P(z_t \mid \mathbf{x}_{1:t})$ - zero look-ahead |
+| Finance | S&P 500 ETF (`SPY`), daily, 2005–2026 (`2005-01-18` to `2026-12-04` after warm-up) | Is the market in a calm, transitional or crash regime? | **Causal** forward filtering, $P(z_t \mid \mathbf{x}_{1:t})$ - zero look-ahead |
 | Neuroscience | PhysioNet Sleep-EDF, EEG `Fpz-Cz`, subject 0 night 1 | Which sleep stage is the brain in? | **Offline** forward-backward smoothing / Viterbi, scored against clinician hypnograms |
 
 ## Contents
@@ -228,12 +228,12 @@ Results depend on the data downloaded at run time (Yahoo Finance revises adjuste
 |---|---|---|
 | 0.799 | 0.722 | 0.739 |
 
-**SPY out of sample (2019 onwards, $K=3$, causal filtering)**
+**SPY out of sample (`2019-01-02` to `2026-12-04`, 1,993 trading days, $K=3$, causal filtering)**
 
 | Strategy | Final wealth | CAGR | Ann. vol | Sharpe | Max drawdown | Time in market |
 |---|---|---|---|---|---|---|
-| Buy & hold SPY | 3.41x | 17.04% | 19.18% | 0.92 | -33.72% | 100.0% |
-| Regime-filtered | 2.62x | 13.17% | 13.30% | 1.00 | -25.90% | 85.7% |
+| Buy & hold SPY | 3.30x | 16.28% | 19.31% | 0.88 | -33.72% | 100.0% |
+| Regime-filtered | 2.53x | 12.45% | 13.33% | 0.95 | -25.90% | 84.9% |
 
 ![SPY regimes](artifacts/finance_regimes.png)
 ![Sleep hypnogram](artifacts/sleep_hypnogram.png)

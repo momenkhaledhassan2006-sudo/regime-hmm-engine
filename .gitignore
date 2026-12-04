@@ -8,5 +8,8 @@ build/
 dist/
 .ipynb_checkpoints/
 .DS_Store
+.coverage
+htmlcov/
+.env
 # MNE / PhysioNet downloads live in ~/mne_data by default
 mne_data/

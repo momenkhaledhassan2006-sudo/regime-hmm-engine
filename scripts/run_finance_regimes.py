@@ -191,6 +191,12 @@ def plot_figure(
 # --------------------------------------------------------------------------- #
 def main(argv=None) -> Dict[str, object]:
     args = parse_args(argv)
+    if args.k < 2:
+        raise ValueError(f"--k must be >= 2 for finance regimes; got {args.k}")
+    if not (0.0 <= args.threshold <= 1.0):
+        raise ValueError(f"--threshold must be in [0.0, 1.0]; got {args.threshold}")
+    if args.cost_bps < 0.0:
+        raise ValueError(f"--cost-bps must be >= 0.0; got {args.cost_bps}")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     train_end = dt.date.fromisoformat(args.train_end)
@@ -256,10 +262,17 @@ def main(argv=None) -> Dict[str, object]:
 
     A_sorted = model.transmat_[order][:, order].numpy()
     result = {
+        "start_date": str(df["date"][0]),
+        "end_date": str(df["date"][-1]),
         "train_end": args.train_end,
+        "test_start_date": str(test["date"][0]),
+        "test_end_date": str(test["date"][-1]),
         "n_train_days": n_train,
         "n_test_days": n_test,
         "k": args.k,
+        "seed": args.seed,
+        "n_init": args.n_init,
+        "reg_covar": args.reg_covar,
         "regime_order_by_volatility": [names[s] for s in order],
         "transition_matrix_sorted_by_volatility": A_sorted.tolist(),
         "expected_regime_duration_days": [float(1.0 / (1.0 - A_sorted[i, i])) for i in range(args.k)],

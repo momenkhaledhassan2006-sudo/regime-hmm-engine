@@ -79,6 +79,9 @@ def epochs_from_raw(
     """
     import mne
 
+    if epoch_seconds <= 0.0:
+        raise ValueError(f"epoch_seconds must be > 0; got {epoch_seconds}")
+
     raw = raw.copy().pick([channel])
     raw.load_data(verbose="ERROR")
     sfreq = float(raw.info["sfreq"])
@@ -142,10 +145,17 @@ def compute_bandpower_features(
     powers of an epoch sum to one) before taking the logarithm.
     """
     bands = BANDS if bands is None else bands
-    if sfreq / 2.0 <= max(hi for _, hi in bands.values()):
+    epochs = np.asarray(epochs, dtype=np.float64)
+    if epochs.ndim != 2 or epochs.shape[0] < 1 or epochs.shape[1] < 1:
+        raise ValueError(f"epochs must be a non-empty 2-D array (n_epochs, n_samples); got shape {epochs.shape}")
+    if window_seconds <= 0.0:
+        raise ValueError(f"window_seconds must be > 0; got {window_seconds}")
+    if sfreq <= 0.0 or sfreq / 2.0 <= max(hi for _, hi in bands.values()):
         raise ValueError("Sampling rate too low for the requested frequency bands.")
 
     nperseg = min(int(round(window_seconds * sfreq)), epochs.shape[1])
+    if nperseg < 2:
+        raise ValueError(f"nperseg must be >= 2; got {nperseg}")
     freqs, psd = welch(
         epochs,
         fs=sfreq,
@@ -157,10 +167,13 @@ def compute_bandpower_features(
         axis=-1,
     )
     df = float(freqs[1] - freqs[0])
-    powers = np.stack(
-        [psd[:, (freqs >= lo) & (freqs < hi)].sum(axis=1) * df for lo, hi in bands.values()],
-        axis=1,
-    )
+    band_powers = []
+    for name, (lo, hi) in bands.items():
+        mask = (freqs >= lo) & (freqs < hi)
+        if not np.any(mask):
+            raise ValueError(f"Frequency band '{name}' [{lo}, {hi}) Hz contains no FFT bins.")
+        band_powers.append(psd[:, mask].sum(axis=1) * df)
+    powers = np.stack(band_powers, axis=1)
     total = np.maximum(powers.sum(axis=1, keepdims=True), np.finfo(np.float64).tiny)
     rel = powers / total
     return np.log(np.clip(rel, eps, None))

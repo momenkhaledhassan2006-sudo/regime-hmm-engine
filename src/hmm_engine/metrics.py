@@ -52,6 +52,8 @@ def confusion_matrix(
     p = _as_int_vector(y_pred)
     if t.shape != p.shape:
         raise ValueError("y_true and y_pred must have the same length.")
+    if t.size == 0:
+        raise ValueError("Empty label sequences.")
     lab = np.union1d(t, p) if labels is None else np.asarray(labels, dtype=np.int64)
     index = {int(l): i for i, l in enumerate(lab)}
     cm = np.zeros((len(lab), len(lab)), dtype=np.int64)
@@ -84,6 +86,8 @@ def align_states_hungarian(
     p = _as_int_vector(y_pred)
     if t.shape != p.shape:
         raise ValueError("y_true and y_pred must have the same length.")
+    if t.size == 0:
+        raise ValueError("Empty label sequences.")
     if t.size == 0:
         raise ValueError("Empty label sequences.")
 

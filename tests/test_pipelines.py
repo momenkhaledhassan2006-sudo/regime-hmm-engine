@@ -1,7 +1,9 @@
 """Offline tests for the Polars feature pipelines (no network access needed)."""
 
 import datetime as dt
+import importlib.util
 import math
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -192,3 +194,64 @@ def test_sleep_pipeline_end_to_end_on_synthetic_recording():
     assert len(mapping) == 5
     assert scores["accuracy"] > 0.85
     assert scores["cohen_kappa"] > 0.8
+
+
+def test_finance_pipeline_validation():
+    ohlc = _synthetic_ohlc(n=30)
+    with pytest.raises(ValueError):
+        fin.compute_features(ohlc, rv_window=0)
+    with pytest.raises(ValueError):
+        fin.compute_features(ohlc.head(0), rv_window=10)
+    with pytest.raises(ValueError):
+        fin.compute_features(ohlc.head(5), rv_window=10)  # empty after warm-up
+    bad_ohlc = ohlc.with_columns(pl.lit(-1.0).alias("low"))
+    with pytest.raises(ValueError):
+        fin.compute_features(bad_ohlc, rv_window=5)  # empty post-filter frame
+
+    feats = fin.compute_features(ohlc, rv_window=5)
+    with pytest.raises(ValueError):
+        fin.zscore_features(feats, train_end="2000-01-01")
+
+
+def test_neuro_pipeline_validation():
+    pytest.importorskip("mne")
+    raw, _, sfreq = _synthetic_recording(wake_epochs=2)
+    with pytest.raises(ValueError):
+        neuro.epochs_from_raw(raw, epoch_seconds=0.0)
+    with pytest.raises(ValueError):
+        neuro.epochs_from_raw(raw, epoch_seconds=-10.0)
+
+    epochs = np.ones((4, int(30 * sfreq)), dtype=np.float64)
+    with pytest.raises(ValueError):
+        neuro.compute_bandpower_features(epochs, sfreq, window_seconds=0.0)
+    with pytest.raises(ValueError):
+        neuro.compute_bandpower_features(np.empty((0, int(30 * sfreq))), sfreq)
+    with pytest.raises(ValueError):
+        # df = 1.0 Hz when window_seconds = 1.0 s -> (10.2, 10.8) has zero FFT bins
+        neuro.compute_bandpower_features(epochs, sfreq, bands={"empty": (10.2, 10.8)}, window_seconds=1.0)
+
+
+def _load_script(name: str):
+    root = Path(__file__).resolve().parents[1]
+    path = root / "scripts" / name
+    spec = importlib.util.spec_from_file_location(name.replace(".py", ""), path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_script_cli_validation(tmp_path):
+    fin_mod = _load_script("run_finance_regimes.py")
+    for bad_args in (
+        ["--k", "1", "--out-dir", str(tmp_path)],
+        ["--threshold", "1.5", "--out-dir", str(tmp_path)],
+        ["--threshold", "-0.1", "--out-dir", str(tmp_path)],
+        ["--cost-bps", "-5.0", "--out-dir", str(tmp_path)],
+    ):
+        with pytest.raises(ValueError):
+            fin_mod.main(bad_args)
+
+    sleep_mod = _load_script("run_sleep_eeg.py")
+    with pytest.raises(ValueError):
+        sleep_mod.main(["--k", "0", "--out-dir", str(tmp_path)])

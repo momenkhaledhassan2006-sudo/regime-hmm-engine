@@ -74,10 +74,14 @@ def download_ohlc(
 
 def compute_features(ohlc: pl.DataFrame, rv_window: int = 10) -> pl.DataFrame:
     """Add the three raw features to an OHLC frame and drop warm-up rows."""
+    if int(rv_window) < 1:
+        raise ValueError(f"rv_window must be >= 1; got {rv_window}")
     required = {"date", "high", "low", "close"}
     missing = required - set(ohlc.columns)
     if missing:
         raise ValueError(f"OHLC frame is missing columns: {sorted(missing)}")
+    if ohlc.height == 0:
+        raise ValueError("OHLC frame is empty.")
 
     out = (
         ohlc.sort("date")
@@ -93,6 +97,8 @@ def compute_features(ohlc: pl.DataFrame, rv_window: int = 10) -> pl.DataFrame:
         )
         .drop_nulls(subset=FEATURE_COLUMNS)
     )
+    if out.height == 0:
+        raise ValueError("No valid rows remain in OHLC frame after filtering and warm-up.")
     return out
 
 

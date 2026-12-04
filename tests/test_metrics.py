@@ -10,6 +10,7 @@ from hmm_engine import (
     align_states_hungarian,
     calculate_classification_metrics,
     compute_bic,
+    confusion_matrix,
 )
 
 
@@ -80,3 +81,15 @@ def test_bic_prefers_true_number_of_states():
         bic[k] = compute_bic(m, X, m.log_likelihood_)
     assert bic[2] < bic[1]
     assert bic[2] < bic[4]
+
+
+def test_metrics_reject_empty_arrays():
+    empty = np.array([], dtype=int)
+    with pytest.raises(ValueError):
+        confusion_matrix(empty, empty)
+    with pytest.raises(ValueError):
+        confusion_matrix([], [])
+    with pytest.raises(ValueError):
+        align_states_hungarian(empty, empty)
+    with pytest.raises(ValueError):
+        calculate_classification_metrics(empty, empty)

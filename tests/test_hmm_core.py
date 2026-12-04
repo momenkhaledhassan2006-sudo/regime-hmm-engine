@@ -146,3 +146,78 @@ def test_invalid_inputs():
         GaussianHMM(n_states=2).fit(torch.tensor([[float("nan"), 0.0], [0.0, 1.0], [1.0, 2.0]]))
     with pytest.raises(RuntimeError):
         GaussianHMM(n_states=2).predict_proba(torch.zeros(5, 2))
+
+
+def test_set_params_rejects_negative_and_nonfinite():
+    valid_pi = [0.5, 0.5]
+    valid_A = [[0.9, 0.1], [0.1, 0.9]]
+    valid_mu = [[-1.0, 0.0], [1.0, 0.0]]
+    valid_cov = [[[1.0, 0.0], [0.0, 1.0]], [[1.0, 0.0], [0.0, 1.0]]]
+
+    # Negative startprob / transmat
+    with pytest.raises(ValueError):
+        GaussianHMM(n_states=2).set_params([-0.1, 1.1], valid_A, valid_mu, valid_cov)
+    with pytest.raises(ValueError):
+        GaussianHMM(n_states=2).set_params(valid_pi, [[-0.1, 1.1], [0.2, 0.8]], valid_mu, valid_cov)
+
+    # Non-finite values in each parameter tensor
+    with pytest.raises(ValueError):
+        GaussianHMM(n_states=2).set_params([float("nan"), 0.5], valid_A, valid_mu, valid_cov)
+    with pytest.raises(ValueError):
+        GaussianHMM(n_states=2).set_params(valid_pi, [[float("inf"), 0.0], [0.1, 0.9]], valid_mu, valid_cov)
+    with pytest.raises(ValueError):
+        GaussianHMM(n_states=2).set_params(valid_pi, valid_A, [[float("nan"), 0.0], [1.0, 0.0]], valid_cov)
+    with pytest.raises(ValueError):
+        GaussianHMM(n_states=2).set_params(
+            valid_pi, valid_A, valid_mu, [[[float("inf"), 0.0], [0.0, 1.0]], [[1.0, 0.0], [0.0, 1.0]]]
+        )
+
+    # Bad probability sums & zero features
+    with pytest.raises(ValueError):
+        GaussianHMM(n_states=2).set_params([0.4, 0.4], valid_A, valid_mu, valid_cov)
+    with pytest.raises(ValueError):
+        GaussianHMM(n_states=2).set_params(valid_pi, [[0.5, 0.4], [0.1, 0.9]], valid_mu, valid_cov)
+    with pytest.raises(ValueError):
+        GaussianHMM(n_states=2).set_params(valid_pi, valid_A, np.empty((2, 0)), np.empty((2, 0, 0)))
+
+
+def test_empty_inputs_and_device_preservation():
+    model = _sticky_two_state_truth()
+    empty_t = torch.empty((0, 2), dtype=torch.float64)
+    empty_d = torch.empty((5, 0), dtype=torch.float64)
+
+    for bad_x in (empty_t, empty_d):
+        with pytest.raises(ValueError):
+            GaussianHMM(n_states=2).fit(bad_x)
+        with pytest.raises(ValueError):
+            model.score(bad_x)
+        with pytest.raises(ValueError):
+            model.predict_proba(bad_x)
+        with pytest.raises(ValueError):
+            model.decode_viterbi(bad_x)
+
+    with pytest.raises(ValueError):
+        model.sample(0)
+    with pytest.raises(ValueError):
+        model.sample(-5)
+
+    X, _ = model.sample(20, seed=1)
+    path = model.decode_viterbi(X)
+    assert path.device == model.device
+    assert path.shape == (20,)
+
+
+def test_fit_and_sample_seed_reproducibility():
+    truth = _sticky_two_state_truth()
+    X1, z1 = truth.sample(300, seed=99)
+    X2, z2 = truth.sample(300, seed=99)
+    assert torch.equal(X1, X2)
+    assert torch.equal(z1, z2)
+
+    m1 = GaussianHMM(n_states=2, init="kmeans", n_init=2, seed=42).fit(X1, max_iters=50, tol=1e-7)
+    m2 = GaussianHMM(n_states=2, init="kmeans", n_init=2, seed=42).fit(X1, max_iters=50, tol=1e-7)
+    assert m1.log_likelihood_ == m2.log_likelihood_
+    assert torch.equal(m1.means_, m2.means_)
+    assert torch.equal(m1.covars_, m2.covars_)
+    assert torch.equal(m1.log_transmat_, m2.log_transmat_)
+    assert torch.equal(m1.log_startprob_, m2.log_startprob_)

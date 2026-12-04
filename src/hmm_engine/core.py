@@ -210,6 +210,8 @@ class GaussianHMM:
             t = t.unsqueeze(1)
         if t.ndim != 2:
             raise ValueError(f"X must be 2-D (T, D); got shape {tuple(t.shape)}")
+        if t.shape[0] < 1 or t.shape[1] < 1:
+            raise ValueError(f"X must be non-empty with at least 1 sample and 1 feature; got shape {tuple(t.shape)}")
         if not bool(torch.isfinite(t).all()):
             raise ValueError("X contains NaN or inf values")
         if self.n_features_ is not None and t.shape[1] != self.n_features_:
@@ -270,8 +272,21 @@ class GaussianHMM:
         if pi.shape != (K,) or A.shape != (K, K) or mu.ndim != 2 or mu.shape[0] != K:
             raise ValueError("Inconsistent parameter shapes.")
         D = mu.shape[1]
+        if D < 1:
+            raise ValueError("means must have at least 1 feature.")
         if cov.shape != (K, D, D):
             raise ValueError("covars must have shape (K, D, D).")
+        if not (
+            bool(torch.isfinite(pi).all())
+            and bool(torch.isfinite(A).all())
+            and bool(torch.isfinite(mu).all())
+            and bool(torch.isfinite(cov).all())
+        ):
+            raise ValueError("Parameters must be finite (no NaN or inf values).")
+        if not bool((pi >= 0.0).all()):
+            raise ValueError("startprob entries must be non-negative.")
+        if not bool((A >= 0.0).all()):
+            raise ValueError("transmat entries must be non-negative.")
         if not torch.allclose(pi.sum(), torch.ones((), dtype=_DTYPE, device=pi.device), atol=1e-8):
             raise ValueError("startprob must sum to 1.")
         if not torch.allclose(A.sum(dim=1), torch.ones(K, dtype=_DTYPE, device=A.device), atol=1e-8):
@@ -520,7 +535,7 @@ class GaussianHMM:
         path[-1] = int(delta[-1].argmax().item())
         for t in range(T - 2, -1, -1):
             path[t] = psi_np[t + 1, path[t + 1]]
-        return torch.from_numpy(path)
+        return torch.from_numpy(path).to(self.device)
 
     def predict(self, X: ArrayLike) -> torch.Tensor:
         """Alias of :meth:`decode_viterbi`."""
@@ -530,6 +545,9 @@ class GaussianHMM:
     def sample(self, n_samples: int, seed: Optional[int] = None) -> Tuple[torch.Tensor, torch.Tensor]:
         """Draw ``(X, z)`` from the model. ``X``: (n, D) float64, ``z``: (n,) long."""
         self._check_fitted()
+        if int(n_samples) < 1:
+            raise ValueError(f"n_samples must be >= 1; got {n_samples}")
+        n_samples = int(n_samples)
         gen = torch.Generator(device="cpu")
         gen.manual_seed(0 if seed is None else int(seed))
         pi = self.log_startprob_.exp().cpu()

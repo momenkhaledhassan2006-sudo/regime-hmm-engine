@@ -3,6 +3,10 @@
   "recording": 1,
   "n_epochs": 841,
   "k": 5,
+  "seed": 0,
+  "n_init": 5,
+  "reg_covar": 0.001,
+  "wake_margin": 60,
   "stage_counts": {
     "Wake": 188,
     "N1": 58,

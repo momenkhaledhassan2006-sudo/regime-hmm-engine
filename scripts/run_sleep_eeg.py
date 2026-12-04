@@ -129,6 +129,8 @@ def plot_figure(
 
 def main(argv=None) -> Dict[str, object]:
     args = parse_args(argv)
+    if args.k < 1:
+        raise ValueError(f"--k must be >= 1; got {args.k}")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -192,6 +194,10 @@ def main(argv=None) -> Dict[str, object]:
         "recording": args.recording,
         "n_epochs": int(df.height),
         "k": args.k,
+        "seed": args.seed,
+        "n_init": args.n_init,
+        "reg_covar": args.reg_covar,
+        "wake_margin": args.wake_margin,
         "stage_counts": counts,
         "state_to_stage": {int(k): STAGE_NAMES[v] for k, v in mapping.items()},
         "confusion_matrix_rows_clinician_cols_hmm": cm.tolist(),
