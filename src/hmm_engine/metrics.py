@@ -141,3 +141,74 @@ def calculate_classification_metrics(
         kappa = float((accuracy - p_e) / (1.0 - p_e))
 
     return {"accuracy": accuracy, "macro_f1": macro_f1, "cohen_kappa": kappa}
+
+
+def apply_state_mapping(
+    y_pred: IntArrayLike,
+    mapping: Dict[int, int],
+    default_label: int = 0,
+) -> np.ndarray:
+    """Apply a previously learned ``{state: label}`` mapping without reading test labels."""
+    p = _as_int_vector(y_pred)
+    return np.array([int(mapping.get(int(s), default_label)) for s in p], dtype=np.int64)
+
+
+def calculate_detailed_classification_metrics(
+    y_true: IntArrayLike,
+    y_pred_aligned: IntArrayLike,
+    labels: Optional[Sequence[int]] = None,
+    label_names: Optional[Dict[int, str]] = None,
+) -> Dict[str, object]:
+    """Compute overall and class-specific classification metrics.
+
+    Returns ``accuracy``, ``balanced_accuracy`` (macro recall over classes with
+    positive support), ``macro_f1`` (macro F1 over requested/present labels),
+    ``cohen_kappa``, and ``per_class`` precision, recall, F1, support, and
+    predicted count.
+    """
+    cm, lab = confusion_matrix(y_true, y_pred_aligned, labels=labels)
+    n = float(cm.sum())
+    if n == 0:
+        raise ValueError("Empty label sequences.")
+
+    tp = np.diag(cm).astype(np.float64)
+    row = cm.sum(axis=1).astype(np.float64)  # true support
+    col = cm.sum(axis=0).astype(np.float64)  # predicted count
+
+    accuracy = float(tp.sum() / n)
+    precision = np.divide(tp, col, out=np.zeros_like(tp), where=col > 0)
+    recall = np.divide(tp, row, out=np.zeros_like(tp), where=row > 0)
+    denom = row + col
+    f1 = np.divide(2.0 * tp, denom, out=np.zeros_like(tp), where=denom > 0)
+
+    support_mask = row > 0
+    balanced_accuracy = float(recall[support_mask].mean()) if np.any(support_mask) else 0.0
+    active_mask = (row + col) > 0
+    macro_f1 = float(f1[active_mask].mean()) if np.any(active_mask) else 0.0
+
+    p_e = float((row * col).sum() / (n * n))
+    if p_e >= 1.0:
+        kappa = 1.0 if accuracy >= 1.0 else 0.0
+    else:
+        kappa = float((accuracy - p_e) / (1.0 - p_e))
+
+    per_class: Dict[str, Dict[str, float]] = {}
+    for idx, cls in enumerate(lab):
+        key = label_names[int(cls)] if label_names is not None and int(cls) in label_names else str(int(cls))
+        per_class[key] = {
+            "precision": float(precision[idx]),
+            "recall": float(recall[idx]),
+            "f1": float(f1[idx]),
+            "support": int(row[idx]),
+            "predicted_count": int(col[idx]),
+        }
+
+    return {
+        "accuracy": accuracy,
+        "balanced_accuracy": balanced_accuracy,
+        "macro_f1": macro_f1,
+        "cohen_kappa": kappa,
+        "n_epochs": int(n),
+        "per_class": per_class,
+    }
+

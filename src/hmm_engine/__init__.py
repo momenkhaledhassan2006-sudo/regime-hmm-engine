@@ -3,7 +3,9 @@
 from .core import GaussianHMM
 from .metrics import (
     align_states_hungarian,
+    apply_state_mapping,
     calculate_classification_metrics,
+    calculate_detailed_classification_metrics,
     compute_bic,
     confusion_matrix,
 )
@@ -16,7 +18,9 @@ __all__ = [
     "GaussianHMM",
     "compute_bic",
     "align_states_hungarian",
+    "apply_state_mapping",
     "calculate_classification_metrics",
+    "calculate_detailed_classification_metrics",
     "confusion_matrix",
     "prepare_finance_data",
     "prepare_sleep_data",

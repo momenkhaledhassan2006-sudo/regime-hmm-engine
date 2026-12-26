@@ -318,49 +318,61 @@ class GaussianHMM:
     # ------------------------------------------------------------------ #
     # Initialisation
     # ------------------------------------------------------------------ #
-    def _initialize(self, X: torch.Tensor, seed: int) -> None:
-        T, D = X.shape
+    def _initialize_sequences(self, Xs: Sequence[torch.Tensor], seed: int) -> None:
+        X_all = torch.cat(list(Xs), dim=0)
+        T_total, D = X_all.shape
         K = self.n_states
-        if T < max(K, 2):
-            raise ValueError(f"Need at least max(K, 2) = {max(K, 2)} observations; got {T}.")
+        if T_total < max(K, 2):
+            raise ValueError(f"Need at least max(K, 2) = {max(K, 2)} total observations; got {T_total}.")
+        if not any(x.shape[0] >= 2 for x in Xs):
+            raise ValueError("At least one sequence must have length >= 2 to estimate transitions.")
         self.n_features_ = D
 
         if self.init == "kmeans":
             gen = torch.Generator(device="cpu")
             gen.manual_seed(int(seed))
-            labels = _kmeans(X, K, gen).to(X.device)
+            labels_all = _kmeans(X_all, K, gen).to(X_all.device)
         else:
-            labels = _quantile_labels(X, K, self.init_feature)
+            labels_all = _quantile_labels(X_all, K, self.init_feature)
 
-        onehot = torch.nn.functional.one_hot(labels, K).to(_DTYPE)  # (T, K)
+        onehot = torch.nn.functional.one_hot(labels_all, K).to(_DTYPE)  # (T_total, K)
         counts = onehot.sum(dim=0)  # (K,)
         safe = counts.clamp_min(1.0)
-        means = (onehot.T @ X) / safe.unsqueeze(1)
+        means = (onehot.T @ X_all) / safe.unsqueeze(1)
 
-        diff = X.unsqueeze(1) - means.unsqueeze(0)  # (T, K, D)
+        diff = X_all.unsqueeze(1) - means.unsqueeze(0)  # (T_total, K, D)
         wdiff = onehot.unsqueeze(2) * diff
         cov = torch.einsum("tkd,tke->kde", wdiff, diff) / safe.view(K, 1, 1)
 
         # Clusters with < 2 points fall back to the pooled covariance.
-        Xc = X - X.mean(dim=0, keepdim=True)
-        pooled = (Xc.T @ Xc) / max(T - 1, 1)
+        Xc = X_all - X_all.mean(dim=0, keepdim=True)
+        pooled = (Xc.T @ Xc) / max(T_total - 1, 1)
         small = counts < 2
         if bool(small.any()):
             cov[small] = pooled
         covars = self._symmetrize_regularize(cov)
 
-        # Transition counts from the hard label sequence (+1 Laplace smoothing).
-        trans = torch.zeros(K, K, dtype=_DTYPE, device=X.device)
-        trans.index_put_(
-            (labels[:-1], labels[1:]),
-            torch.ones(T - 1, dtype=_DTYPE, device=X.device),
-            accumulate=True,
-        )
+        # Transition counts accumulated strictly within each independent sequence (+1 Laplace smoothing).
+        trans = torch.zeros(K, K, dtype=_DTYPE, device=X_all.device)
+        offset = 0
+        for x in Xs:
+            t_len = x.shape[0]
+            seq_labels = labels_all[offset : offset + t_len]
+            offset += t_len
+            if t_len >= 2:
+                trans.index_put_(
+                    (seq_labels[:-1], seq_labels[1:]),
+                    torch.ones(t_len - 1, dtype=_DTYPE, device=X_all.device),
+                    accumulate=True,
+                )
         trans = trans + 1.0
         log_A = torch.log(trans) - torch.log(trans.sum(dim=1, keepdim=True))
-        log_pi = torch.full((K,), -math.log(K), dtype=_DTYPE, device=X.device)
+        log_pi = torch.full((K,), -math.log(K), dtype=_DTYPE, device=X_all.device)
 
         self._store(log_pi, log_A, means, covars)
+
+    def _initialize(self, X: torch.Tensor, seed: int) -> None:
+        self._initialize_sequences([X], seed)
 
     # ------------------------------------------------------------------ #
     # Emission log-density
@@ -417,12 +429,49 @@ class GaussianHMM:
         log_xi_sum = torch.logsumexp(log_xi, dim=0)  # (K, K)
         return log_gamma, log_xi_sum, ll
 
-    def _m_step(self, X: torch.Tensor, log_gamma: torch.Tensor, log_xi_sum: torch.Tensor) -> None:
-        """Closed-form M-step. Normalisations are done with log-sum-exp."""
+    def _e_step_sequences(
+        self, Xs: Sequence[torch.Tensor]
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Exact multi-sequence E-step with no cross-sequence transitions."""
+        log_gamma_parts: List[torch.Tensor] = []
+        log_pi_parts: List[torch.Tensor] = []
+        log_xi_parts: List[torch.Tensor] = []
+        total_ll = torch.zeros((), dtype=_DTYPE, device=self.device)
+
+        for x in Xs:
+            log_b = self._log_emission(x)
+            log_alpha, ll = self._forward(log_b)
+            log_beta = self._backward(log_b)
+            log_gamma = log_alpha + log_beta - ll
+            log_gamma = log_gamma - torch.logsumexp(log_gamma, dim=1, keepdim=True)
+            log_gamma_parts.append(log_gamma)
+            log_pi_parts.append(log_gamma[0])
+            if x.shape[0] >= 2:
+                log_xi = (
+                    log_alpha[:-1].unsqueeze(2)
+                    + self.log_transmat_.unsqueeze(0)
+                    + (log_b[1:] + log_beta[1:]).unsqueeze(1)
+                    - ll
+                )
+                log_xi_parts.append(torch.logsumexp(log_xi, dim=0))
+            total_ll = total_ll + ll
+
+        log_gamma_all = torch.cat(log_gamma_parts, dim=0)
+        log_pi = torch.logsumexp(torch.stack(log_pi_parts, dim=0), dim=0) - math.log(len(Xs))
+        log_xi_sum = torch.logsumexp(torch.stack(log_xi_parts, dim=0), dim=0)
+        return log_gamma_all, log_pi, log_xi_sum, total_ll
+
+    def _m_step_from_stats(
+        self,
+        X: torch.Tensor,
+        log_gamma: torch.Tensor,
+        log_pi: torch.Tensor,
+        log_xi_sum: torch.Tensor,
+    ) -> None:
+        """Closed-form M-step from aggregated log-space sufficient statistics."""
         K = self.n_states
         # Initial distribution and transition matrix (normalise expected counts
         # in log-space BEFORE applying the probability floor in _store).
-        log_pi = log_gamma[0]
         row_norm = torch.logsumexp(log_xi_sum, dim=1, keepdim=True)
         finite_rows = torch.isfinite(row_norm)
         uniform_log_row = torch.full_like(log_xi_sum, -math.log(K))
@@ -448,6 +497,10 @@ class GaussianHMM:
 
         self._store(log_pi, log_A, means, covars)
 
+    def _m_step(self, X: torch.Tensor, log_gamma: torch.Tensor, log_xi_sum: torch.Tensor) -> None:
+        """Closed-form single-sequence M-step."""
+        self._m_step_from_stats(X, log_gamma, log_gamma[0], log_xi_sum)
+
     # ------------------------------------------------------------------ #
     # Public API
     # ------------------------------------------------------------------ #
@@ -467,6 +520,94 @@ class GaussianHMM:
                 converged = True
                 break
         return history, converged
+
+    def _run_em_sequences(
+        self, Xs: Sequence[torch.Tensor], max_iters: int, tol: float
+    ) -> Tuple[List[float], bool]:
+        X_all = torch.cat(list(Xs), dim=0)
+        T_total = X_all.shape[0]
+        log_gamma, log_pi, log_xi_sum, ll = self._e_step_sequences(Xs)
+        history = [float(ll)]
+        converged = False
+        for it in range(1, max_iters + 1):
+            self._m_step_from_stats(X_all, log_gamma, log_pi, log_xi_sum)
+            log_gamma, log_pi, log_xi_sum, ll_new = self._e_step_sequences(Xs)
+            history.append(float(ll_new))
+            delta = history[-1] - history[-2]
+            if self.verbose:
+                print(f"[EM] iter {it:4d}  loglik = {history[-1]:.6f}  delta = {delta:+.3e}")
+            if abs(delta) / T_total < tol:
+                converged = True
+                break
+        return history, converged
+
+    @torch.no_grad()
+    def fit_sequences(
+        self,
+        sequences: Sequence[ArrayLike],
+        max_iters: int = 200,
+        tol: float = 1e-6,
+    ) -> "GaussianHMM":
+        """Exact multi-sequence Baum-Welch EM over independent observation sequences.
+
+        Accumulates initial-state posteriors, transition counts, and emission
+        responsibilities independently per sequence so no artificial transitions
+        are introduced across sequence boundaries (e.g. separate subjects/nights).
+        """
+        if int(max_iters) < 1:
+            raise ValueError(f"max_iters must be >= 1; got {max_iters}")
+        if not math.isfinite(tol) or float(tol) < 0.0:
+            raise ValueError(f"tol must be finite and >= 0; got {tol}")
+        if not sequences:
+            raise ValueError("sequences must be a non-empty sequence of 2-D arrays.")
+
+        self.n_features_ = None
+        Xs: List[torch.Tensor] = []
+        for seq in sequences:
+            t = self._prepare(seq)
+            if self.n_features_ is None:
+                self.n_features_ = int(t.shape[1])
+            Xs.append(t)
+
+        best: Optional[Dict[str, object]] = None
+        self.all_run_log_likelihoods_ = []
+        n_runs = 1 if self.init == "quantile" else self.n_init
+        for run in range(n_runs):
+            self._initialize_sequences(Xs, self.seed + run)
+            history, converged = self._run_em_sequences(Xs, int(max_iters), float(tol))
+            self.all_run_log_likelihoods_.append(history[-1])
+            if best is None or history[-1] > best["history"][-1]:
+                best = {
+                    "history": history,
+                    "converged": converged,
+                    "params": (
+                        self.log_startprob_.clone(),
+                        self.log_transmat_.clone(),
+                        self.means_.clone(),
+                        self.covars_.clone(),
+                        self._chol.clone(),
+                    ),
+                }
+        (
+            self.log_startprob_,
+            self.log_transmat_,
+            self.means_,
+            self.covars_,
+            self._chol,
+        ) = best["params"]
+        self.log_likelihood_history_ = best["history"]
+        self.log_likelihood_ = best["history"][-1]
+        self.n_iter_ = len(best["history"]) - 1
+        self.converged_ = bool(best["converged"])
+        return self
+
+    @torch.no_grad()
+    def score_sequences(self, sequences: Sequence[ArrayLike]) -> float:
+        """Total log-likelihood summed across independent sequences."""
+        self._check_fitted()
+        if not sequences:
+            raise ValueError("sequences must be non-empty.")
+        return float(sum(self.score(seq) for seq in sequences))
 
     @torch.no_grad()
     def fit(self, X: ArrayLike, max_iters: int = 200, tol: float = 1e-6) -> "GaussianHMM":

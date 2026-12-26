@@ -237,6 +237,19 @@ Results depend on the data downloaded at run time (Yahoo Finance revises adjuste
 ![SPY regimes](artifacts/finance_regimes.png)
 ![Sleep hypnogram](artifacts/sleep_hypnogram.png)
 
+### Multi-subject subject-independent Sleep-EDF validation (`N = 10` subjects, 5-fold CV)
+
+To evaluate true cross-subject generalization without preprocessing or Hungarian-alignment leakage, `scripts/run_sleep_eeg_multisubject.py` trains `GaussianHMM.fit_sequences` (exact multi-sequence Baum–Welch) across 10 independent PhysioNet Sleep-EDF subjects (`9,913` epochs, night 1; Kemp et al., 2000, DOI `10.1109/10.867928`; dataset DOI `10.13026/C2X676`, ODC-By 1.0) using 5-fold subject-independent CV with frozen train-fold standardization (`train_global`) and frozen train-fold Hungarian state mapping. Full class-specific tables, per-subject variability, unsupervised per-night z-scoring ablation, and limitations are documented in [`docs/EMPIRICAL_SLEEP_EDF_VALIDATION.md`](docs/EMPIRICAL_SLEEP_EDF_VALIDATION.md).
+
+| Model (`train_global`, 10 subjects, 5-fold CV) | Pooled Acc | Balanced Acc | Macro-F1 | Cohen's $\kappa$ | Per-Subject Macro-F1 (Mean ± SD) |
+|---|---:|---:|---:|---:|---:|
+| Majority-Class | 0.435 | 0.200 | 0.121 | 0.000 | 0.119 ± 0.023 |
+| GMM (`K=5`, unsup., no transitions) | 0.469 | 0.465 | 0.437 | 0.324 | 0.425 ± 0.107 |
+| **GaussianHMM (`K=5`, unsup.)** | **0.543** | **0.529** | **0.500** | **0.413** | **0.484 ± 0.124** |
+| Logistic Regression (supervised, 5 features) | 0.729 | 0.636 | 0.629 | 0.625 | 0.618 ± 0.070 |
+
+![Multi-subject Sleep-EDF summary](artifacts/sleep_multisubject_summary.png)
+
 ## Tests
 
 ```bash
