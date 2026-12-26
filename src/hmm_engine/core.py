@@ -27,8 +27,6 @@ ArrayLike = Union[torch.Tensor, np.ndarray, Sequence[Sequence[float]]]
 
 _DTYPE = torch.float64
 _LOG_2PI = math.log(2.0 * math.pi)
-# exp(-745) is the smallest positive float64 (denormal); used to keep log-values finite.
-_MIN_LOG = -745.0
 
 
 # --------------------------------------------------------------------------- #
@@ -67,25 +65,33 @@ def _kmeans(
         onehot = torch.nn.functional.one_hot(labels, k).to(X.dtype)  # (T, k)
         counts = onehot.sum(dim=0)
         sums = onehot.T @ X
+        reseeded = False
+        min_dist = dist.min(dim=1).values.clone()
         for c in range(k):
             if counts[c] > 0:
                 centers[c] = sums[c] / counts[c]
-            else:  # empty cluster: re-seed on the point farthest from its centre
-                far = int(dist.min(dim=1).values.argmax().item())
+            else:  # empty cluster: re-seed on the point farthest from existing centres
+                far = int(min_dist.argmax().item())
                 centers[c] = X[far]
+                min_dist = torch.minimum(min_dist, torch.linalg.norm(X - centers[c], dim=1))
+                reseeded = True
+    if reseeded:
+        labels = torch.cdist(X, centers).argmin(dim=1)
     return labels
 
 
 def _quantile_labels(X: torch.Tensor, k: int, feature: Optional[int]) -> torch.Tensor:
     """Equal-mass quantile bins of a 1-D score (a chosen feature, or the first PC)."""
-    T = X.shape[0]
+    T, D = X.shape
     if feature is None:
         Xc = X - X.mean(dim=0, keepdim=True)
         cov = (Xc.T @ Xc) / max(T - 1, 1)
         _, evecs = torch.linalg.eigh(cov)
         score = Xc @ evecs[:, -1]
     else:
-        score = X[:, feature]
+        if not (0 <= int(feature) < D):
+            raise ValueError(f"init_feature {feature} out of bounds for D={D} features.")
+        score = X[:, int(feature)]
     ranks = score.argsort().argsort()  # rank-based => exactly equal-sized bins, tie safe
     return torch.clamp((ranks * k) // T, max=k - 1)
 
@@ -143,12 +149,12 @@ class GaussianHMM:
             raise ValueError("n_states must be >= 1")
         if init not in ("kmeans", "quantile"):
             raise ValueError("init must be 'kmeans' or 'quantile'")
-        if reg_covar <= 0.0:
-            raise ValueError("reg_covar must be strictly positive")
+        if not math.isfinite(reg_covar) or reg_covar <= 0.0:
+            raise ValueError("reg_covar must be finite and strictly positive")
         if n_init < 1:
             raise ValueError("n_init must be >= 1")
-        if not 0.0 < transition_floor < 1.0 / n_states:
-            raise ValueError("transition_floor must be in (0, 1/n_states)")
+        if not math.isfinite(transition_floor) or not 0.0 < transition_floor < 1.0 / n_states:
+            raise ValueError("transition_floor must be finite and in (0, 1/n_states)")
 
         self.n_states = int(n_states)
         self.reg_covar = float(reg_covar)
@@ -291,13 +297,22 @@ class GaussianHMM:
             raise ValueError("startprob must sum to 1.")
         if not torch.allclose(A.sum(dim=1), torch.ones(K, dtype=_DTYPE, device=A.device), atol=1e-8):
             raise ValueError("Every row of transmat must sum to 1.")
+        if not torch.allclose(cov, cov.transpose(-1, -2), atol=1e-8):
+            raise ValueError("covars must be symmetric.")
+        sym_cov = 0.5 * (cov + cov.transpose(-1, -2))
+        chol, info = torch.linalg.cholesky_ex(sym_cov)
+        if not bool((info == 0).all()):
+            raise ValueError("covars must be strictly positive definite.")
         self.n_features_ = D
-        self._store(
-            torch.log(pi.clamp_min(self.transition_floor)),
-            torch.log(A.clamp_min(self.transition_floor)),
-            mu,
-            self._symmetrize_regularize(cov),
-        )
+        log_pi = torch.log(pi.clamp_min(self.transition_floor))
+        log_pi = log_pi - torch.logsumexp(log_pi, dim=0)
+        log_A = torch.log(A.clamp_min(self.transition_floor))
+        log_A = log_A - torch.logsumexp(log_A, dim=1, keepdim=True)
+        self.log_startprob_ = log_pi
+        self.log_transmat_ = log_A
+        self.means_ = mu
+        self.covars_ = sym_cov
+        self._chol = chol
         return self
 
     # ------------------------------------------------------------------ #
@@ -404,16 +419,26 @@ class GaussianHMM:
 
     def _m_step(self, X: torch.Tensor, log_gamma: torch.Tensor, log_xi_sum: torch.Tensor) -> None:
         """Closed-form M-step. Normalisations are done with log-sum-exp."""
-        # Initial distribution and transition matrix (log space).
+        K = self.n_states
+        # Initial distribution and transition matrix (normalise expected counts
+        # in log-space BEFORE applying the probability floor in _store).
         log_pi = log_gamma[0]
-        log_A = torch.clamp(log_xi_sum, min=self._log_floor)
-        log_A = log_A - torch.logsumexp(log_A, dim=1, keepdim=True)
+        row_norm = torch.logsumexp(log_xi_sum, dim=1, keepdim=True)
+        finite_rows = torch.isfinite(row_norm)
+        uniform_log_row = torch.full_like(log_xi_sum, -math.log(K))
+        safe_row_norm = torch.where(finite_rows, row_norm, torch.zeros_like(row_norm))
+        log_A = torch.where(finite_rows, log_xi_sum - safe_row_norm, uniform_log_row)
 
-        # Per-state responsibilities, normalised over time in log space:
-        # w[t, k] = gamma[t, k] / sum_t gamma[t, k]  (columns sum to one).
-        log_g = torch.clamp(log_gamma, min=_MIN_LOG)
-        log_Nk = torch.logsumexp(log_g, dim=0)  # (K,)
-        w = torch.exp(log_g - log_Nk.unsqueeze(0))  # (T, K)
+        # Per-state responsibilities, normalised over time in log space without
+        # distorting small-responsibility states via premature clamping.
+        log_Nk = torch.logsumexp(log_gamma, dim=0)  # (K,)
+        alive = torch.isfinite(log_Nk)
+        safe_log_Nk = torch.where(alive, log_Nk, torch.zeros_like(log_Nk))
+        w = torch.where(
+            alive.unsqueeze(0),
+            torch.exp(log_gamma - safe_log_Nk.unsqueeze(0)),
+            torch.full_like(log_gamma, 1.0 / X.shape[0]),
+        )  # (T, K)
 
         means = w.T @ X  # (K, D)
         diff = X.unsqueeze(1) - means.unsqueeze(0)  # (T, K, D)
@@ -452,10 +477,16 @@ class GaussianHMM:
         log-likelihood after ``i`` M-steps (index 0 is the initialisation), so
         for exact EM it is non-decreasing.
         """
+        if int(max_iters) < 1:
+            raise ValueError(f"max_iters must be >= 1; got {max_iters}")
+        if not math.isfinite(tol) or float(tol) < 0.0:
+            raise ValueError(f"tol must be finite and >= 0; got {tol}")
+        self.n_features_ = None
         Xt = self._prepare(X)
         best: Optional[Dict[str, object]] = None
         self.all_run_log_likelihoods_ = []
-        for run in range(self.n_init):
+        n_runs = 1 if self.init == "quantile" else self.n_init
+        for run in range(n_runs):
             self._initialize(Xt, self.seed + run)
             history, converged = self._run_em(Xt, int(max_iters), float(tol))
             self.all_run_log_likelihoods_.append(history[-1])
@@ -549,7 +580,10 @@ class GaussianHMM:
             raise ValueError(f"n_samples must be >= 1; got {n_samples}")
         n_samples = int(n_samples)
         gen = torch.Generator(device="cpu")
-        gen.manual_seed(0 if seed is None else int(seed))
+        if seed is not None:
+            gen.manual_seed(int(seed))
+        else:
+            gen.seed()
         pi = self.log_startprob_.exp().cpu()
         A = self.log_transmat_.exp().cpu()
         z = np.empty(n_samples, dtype=np.int64)

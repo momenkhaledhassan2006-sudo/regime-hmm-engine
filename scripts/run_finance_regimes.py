@@ -197,6 +197,14 @@ def main(argv=None) -> Dict[str, object]:
         raise ValueError(f"--threshold must be in [0.0, 1.0]; got {args.threshold}")
     if args.cost_bps < 0.0:
         raise ValueError(f"--cost-bps must be >= 0.0; got {args.cost_bps}")
+    if args.n_init < 1:
+        raise ValueError(f"--n-init must be >= 1; got {args.n_init}")
+    if args.max_iters < 1:
+        raise ValueError(f"--max-iters must be >= 1; got {args.max_iters}")
+    if args.tol < 0.0:
+        raise ValueError(f"--tol must be >= 0.0; got {args.tol}")
+    if args.reg_covar <= 0.0:
+        raise ValueError(f"--reg-covar must be > 0.0; got {args.reg_covar}")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     train_end = dt.date.fromisoformat(args.train_end)
@@ -212,7 +220,9 @@ def main(argv=None) -> Dict[str, object]:
     if args.bic_sweep:
         print("BIC sweep on the training window (lower is better):")
         for k in range(2, 7):
-            m = GaussianHMM(k, reg_covar=args.reg_covar, seed=args.seed).fit(X[:n_train], args.max_iters, args.tol)
+            m = GaussianHMM(
+                k, reg_covar=args.reg_covar, n_init=args.n_init, seed=args.seed
+            ).fit(X[:n_train], args.max_iters, args.tol)
             print(f"  K={k}: BIC = {compute_bic(m, X[:n_train], m.log_likelihood_):,.1f}")
 
     print(f"Fitting K={args.k} Gaussian HMM (full covariance, {args.n_init} restarts) on the training window ...")

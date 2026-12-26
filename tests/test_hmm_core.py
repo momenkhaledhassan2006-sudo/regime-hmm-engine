@@ -221,3 +221,70 @@ def test_fit_and_sample_seed_reproducibility():
     assert torch.equal(m1.covars_, m2.covars_)
     assert torch.equal(m1.log_transmat_, m2.log_transmat_)
     assert torch.equal(m1.log_startprob_, m2.log_startprob_)
+
+
+def test_m_step_rare_state_transition_not_distorted_by_floor():
+    """Expected transition counts must be normalised before applying transition_floor."""
+    model = GaussianHMM(n_states=2, transition_floor=1e-12)
+    X = torch.tensor([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], dtype=torch.float64)
+    # State 0 has tiny total expected count N_0 ~ 1e-10, with 99.9% self-transition and 0.1% switch.
+    log_gamma = torch.log(torch.tensor([[1e-10, 1.0 - 1e-10], [1e-10, 1.0 - 1e-10], [1e-10, 1.0 - 1e-10]], dtype=torch.float64))
+    log_xi_sum = torch.log(torch.tensor([[9.99e-11, 1.0e-13], [1e-10, 2.0]], dtype=torch.float64))
+    model.n_features_ = 2
+    model._m_step(X, log_gamma, log_xi_sum)
+    # Row 0 should preserve the 0.999 / 0.001 ratio rather than distorting it via count-space clamping.
+    np.testing.assert_allclose(model.transmat_[0].numpy(), [0.999, 0.001], atol=1e-6)
+
+
+def test_set_params_rejects_non_psd_and_preserves_exact_covars():
+    valid_pi = [0.5, 0.5]
+    valid_A = [[0.9, 0.1], [0.1, 0.9]]
+    valid_mu = [[-1.0, 0.0], [1.0, 0.0]]
+    non_psd = [[[-5.0, 0.0], [0.0, 1.0]], [[1.0, 0.0], [0.0, 1.0]]]
+    asymmetric = [[[1.0, 0.5], [0.0, 1.0]], [[1.0, 0.0], [0.0, 1.0]]]
+
+    with pytest.raises(ValueError):
+        GaussianHMM(n_states=2).set_params(valid_pi, valid_A, valid_mu, non_psd)
+    with pytest.raises(ValueError):
+        GaussianHMM(n_states=2).set_params(valid_pi, valid_A, valid_mu, asymmetric)
+
+    exact_cov = [[[1.0, 0.25], [0.25, 2.0]], [[0.5, -0.1], [-0.1, 1.5]]]
+    model = GaussianHMM(n_states=2, reg_covar=1e-2).set_params(valid_pi, valid_A, valid_mu, exact_cov)
+    np.testing.assert_allclose(model.covars_.numpy(), exact_cov, atol=1e-14)
+
+
+def test_quantile_init_k1_t1_and_unseeded_sample():
+    truth = _sticky_two_state_truth()
+    X, _ = truth.sample(300, seed=5)
+
+    # Quantile init works (PC1 and explicit feature) and does not run redundant restarts
+    mq = GaussianHMM(n_states=2, init="quantile", n_init=3).fit(X, max_iters=30)
+    assert len(mq.all_run_log_likelihoods_) == 1
+    assert np.isfinite(mq.log_likelihood_)
+
+    mq_f = GaussianHMM(n_states=2, init="quantile", init_feature=1).fit(X, max_iters=30)
+    assert np.isfinite(mq_f.log_likelihood_)
+
+    # K=1 recovers sample mean
+    m1 = GaussianHMM(n_states=1, reg_covar=1e-9).fit(X, max_iters=10)
+    np.testing.assert_allclose(m1.means_[0].numpy(), X.mean(dim=0).numpy(), atol=1e-8)
+
+    # T=1 single-step inference and Viterbi
+    p1 = truth.predict_proba(X[:1], causal=True)
+    assert p1.shape == (1, 2)
+    assert truth.decode_viterbi(X[:1]).shape == (1,)
+
+    # Refitting on a different feature dimension succeeds
+    m1.fit(X[:, :1], max_iters=10)
+    assert m1.n_features_ == 1
+
+    # Unseeded sample draws should not be hardcoded to seed=0
+    s1, _ = truth.sample(50, seed=None)
+    s2, _ = truth.sample(50, seed=None)
+    assert not torch.equal(s1, s2)
+
+    # Non-finite reg_covar rejected
+    with pytest.raises(ValueError):
+        GaussianHMM(n_states=2, reg_covar=float("nan"))
+    with pytest.raises(ValueError):
+        GaussianHMM(n_states=2, reg_covar=float("inf"))
