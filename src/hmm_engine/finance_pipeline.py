@@ -85,7 +85,14 @@ def compute_features(ohlc: pl.DataFrame, rv_window: int = 10) -> pl.DataFrame:
 
     out = (
         ohlc.sort("date")
-        .filter((pl.col("low") > 0) & (pl.col("high") >= pl.col("low")) & (pl.col("close") > 0))
+        .filter(
+            pl.col("low").is_finite()
+            & pl.col("high").is_finite()
+            & pl.col("close").is_finite()
+            & (pl.col("low") > 0)
+            & (pl.col("high") >= pl.col("low"))
+            & (pl.col("close") > 0)
+        )
         .with_columns(
             pl.col("close").log().diff().alias("log_return"),
             ((pl.col("high") / pl.col("low")).log().pow(2) / (4.0 * math.log(2.0)))
@@ -96,6 +103,7 @@ def compute_features(ohlc: pl.DataFrame, rv_window: int = 10) -> pl.DataFrame:
             pl.col("log_return").pow(2).rolling_sum(window_size=rv_window).sqrt().alias("realized_vol_10d")
         )
         .drop_nulls(subset=FEATURE_COLUMNS)
+        .filter(pl.all_horizontal([pl.col(c).is_finite() for c in FEATURE_COLUMNS]))
     )
     if out.height == 0:
         raise ValueError("No valid rows remain in OHLC frame after filtering and warm-up.")

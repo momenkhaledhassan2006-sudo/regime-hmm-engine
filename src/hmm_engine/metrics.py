@@ -33,7 +33,9 @@ def compute_bic(
     ``K*D(D+1)/2`` covariance entries. If ``log_likelihood`` is ``None`` it is
     computed with ``model.score(X)``.
     """
-    n_obs = int(X.shape[0])
+    n_obs = len(X)
+    if n_obs < 1:
+        raise ValueError("X must contain at least 1 observation.")
     ll = model.score(X) if log_likelihood is None else float(log_likelihood)
     return float(model.n_parameters * math.log(n_obs) - 2.0 * ll)
 
@@ -86,8 +88,6 @@ def align_states_hungarian(
     p = _as_int_vector(y_pred)
     if t.shape != p.shape:
         raise ValueError("y_true and y_pred must have the same length.")
-    if t.size == 0:
-        raise ValueError("Empty label sequences.")
     if t.size == 0:
         raise ValueError("Empty label sequences.")
 

@@ -19,7 +19,6 @@ A multivariate **Gaussian Hidden Markov Model** written from scratch in **pure P
 - [Tests](#tests)
 - [Design notes and limitations](#design-notes-and-limitations)
 - [Repository layout](#repository-layout)
-- [Learning guide](#learning-guide)
 - [AI assistance](#ai-assistance)
 
 ## Why one model for markets and brains?
@@ -260,7 +259,9 @@ All tests run offline.
 
 - **Look-ahead hygiene.** Normalisation statistics come from the training window, the trading signal is lagged one day, and only filtered probabilities are used out of sample. Smoothed posteriors are for retrospective analysis only.
 - **Unsupervised $\neq$ AASM.** The HMM clusters spectral patterns; the Hungarian step maps them onto stages. Single-channel band power separates Wake, N3 and REM/N2 better than N1, which is intrinsically hard to score, so expect modest N1 performance and a kappa well below inter-rater levels.
-- **Gaussian emissions.** Volatility features are heavy-tailed; a Gaussian state can be spent on a handful of extreme days. Log-transforming volatilities or using Student-t emissions are natural extensions.
+- **Gaussian emissions and feature dependence.** Volatility features are right-skewed and heavy-tailed (log-transforming volatilities or using Student-t emissions are natural extensions). In addition, `realized_vol_10d` uses an overlapping 10-day rolling window, introducing emission autocorrelation that violates strict HMM conditional independence and biases inferred regime persistence slightly upward.
+- **Cash yield assumption.** Out-of-sample cash periods earn 0% return, which is conservative during high-interest-rate regimes (e.g., 2022–2026 T-bills) and omits risk-free excess-return adjustment in the Sharpe ratio.
+- **EEG band-power simplex constraint.** Because the 5 relative EEG band powers sum to 1 on every epoch, their logarithms lie near a 4-D manifold; full $5\times 5$ covariances therefore rely on `reg_covar` regularization (an isometric log-ratio transform or including $\log P_{\text{total}}$ would remove this collinearity).
 - **Complexity.** Each pass is $O(TK^2)$ with a Python loop over time (vectorised over states); sequences of a few thousand steps fit in seconds per EM iteration on CPU.
 - **Single sequence.** `fit` expects one contiguous sequence; epochs dropped by the hypnogram (`Sleep stage ?`, `Movement time`) are treated as adjacent.
 - **Not investment advice.** The finance benchmark is a methodological demonstration on a single instrument without realistic execution modelling.

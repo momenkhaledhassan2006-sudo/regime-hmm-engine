@@ -81,6 +81,8 @@ def epochs_from_raw(
 
     if epoch_seconds <= 0.0:
         raise ValueError(f"epoch_seconds must be > 0; got {epoch_seconds}")
+    if wake_margin_epochs is not None and int(wake_margin_epochs) < 0:
+        raise ValueError(f"wake_margin_epochs must be >= 0 or None; got {wake_margin_epochs}")
 
     raw = raw.copy().pick([channel])
     raw.load_data(verbose="ERROR")
@@ -104,6 +106,8 @@ def epochs_from_raw(
     starts, labels = starts[order], labels[order]
     keep = (starts >= 0) & (starts + samples <= data.shape[0])
     starts, labels = starts[keep], labels[keep]
+    if starts.size == 0:
+        raise RuntimeError("No complete scored sleep-stage epochs fit inside the recording.")
 
     if wake_margin_epochs is not None:
         asleep = np.flatnonzero(labels != 0)
@@ -145,6 +149,8 @@ def compute_bandpower_features(
     powers of an epoch sum to one) before taking the logarithm.
     """
     bands = BANDS if bands is None else bands
+    if not bands:
+        raise ValueError("bands must be a non-empty dictionary.")
     epochs = np.asarray(epochs, dtype=np.float64)
     if epochs.ndim != 2 or epochs.shape[0] < 1 or epochs.shape[1] < 1:
         raise ValueError(f"epochs must be a non-empty 2-D array (n_epochs, n_samples); got shape {epochs.shape}")
